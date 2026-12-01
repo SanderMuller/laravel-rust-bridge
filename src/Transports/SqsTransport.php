@@ -1,0 +1,27 @@
+<?php declare(strict_types=1);
+
+namespace SanderMuller\LaravelRustBridge\Transports;
+
+use Illuminate\Contracts\Queue\Factory as Queue;
+use Illuminate\Queue\SqsQueue;
+use SanderMuller\LaravelRustBridge\Exceptions\MisconfiguredBridge;
+
+/**
+ * Sends the payload as the SQS message body. Laravel Rust's SQS driver reads a body that isn't
+ * its own envelope as the payload itself.
+ */
+final readonly class SqsTransport implements Transport
+{
+    public function __construct(private Queue $queue, private string $connection) {}
+
+    public function push(string $queue, string $id, string $payload): void
+    {
+        $connection = $this->queue->connection($this->connection);
+
+        if (! $connection instanceof SqsQueue) {
+            throw MisconfiguredBridge::notSqs($this->connection);
+        }
+
+        $connection->pushRaw($payload, $queue);
+    }
+}
