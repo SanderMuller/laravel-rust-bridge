@@ -111,7 +111,7 @@ Event::listen(function (RustCallbackReceived $event): void {
 
 ### The callback connection
 
-Never let the Rust app write to one of your ordinary queues. Laravel's worker trusts what it reads from a queue: it builds the class a message names, and it unserializes the job a message carries, so anything that can write to a queue can run code in your PHP app. See [Security](#security).
+Never let the Rust app write to one of your ordinary queues. Laravel's worker trusts what it reads from a queue: it builds the class a message names, and it unserializes the job a message carries, so anything that can write to a queue can run code in your PHP app.
 
 Callbacks get a queue connection of their own instead, with the `rust-callbacks` driver. On this connection every message is rewritten into a `RustCallback` job, holding only a name and a data array, before Laravel reads it. A message can't name another class, and nothing in it is unserialized: not when it runs, not when it fails, and not when `queue:retry` picks it up again.
 
@@ -203,17 +203,15 @@ On SQS, send the same JSON as the message body to the callback queue.
 
 ## Security
 
-The bridge connects two applications through queues, and a queue is only as trusted as everything that can write to it.
+- **Authorize in PHP, before you dispatch.** A Rust job doesn't know which user asked for it. Pass ids you have already checked, never raw request input.
+- **Treat callback data as input.** Validate `RustCallbackReceived::$data` before you act on it.
+- **Send ids, not secrets.** Payloads sit unencrypted in Redis or SQS, and a failed callback's data stays in `failed_jobs`.
 
-- **Give the Rust app the least access that works.**
-  - Database: a database user that can only `INSERT` into `rust_callbacks`, plus whatever its jobs need to read. On PostgreSQL it also needs `USAGE` on the table's id sequence.
-  - SQS: the PHP app needs `SendMessage` on the Rust queues, and `ReceiveMessage`, `DeleteMessage` and `ChangeMessageVisibility` on the callback queue. The Rust app needs `ReceiveMessage`, `DeleteMessage` and `ChangeMessageVisibility` on its own queues, `SendMessage` on the callback queue, and `GetQueueUrl` where it looks a queue up by name.
-  - Redis: put the Rust queues on their own Redis database or server. With Redis ACLs, the PHP app needs only `EVAL`, `HSET` and `RPUSH` on `queues:{<your rust queues>}*`, plus `SELECT` when the connection uses a database other than 0.
-- **Anything that can write to the Rust queue can run any registered Rust job, with any data.** It can also set the job's `context` and `hidden_context`, which Laravel Rust restores before the job runs. Don't let Rust jobs trust context values (a tenant, a user) that a request would normally set; jobs from this package carry no context at all.
-- **Authorize in PHP, before you dispatch.** A Rust job doesn't know which user asked for it. Pass ids you have already checked, never raw request input: `dispatch('exports.statistics', $request->all())` lets a user pick any export.
-- **Treat callback data as input.** `RustCallbackReceived::$data` comes from another application. Validate it before you act on it.
-- **Send ids, not secrets or personal data.** Payloads sit unencrypted in Redis or SQS, and a failed callback's data stays in `failed_jobs`. Laravel's `ShouldBeEncrypted` has no counterpart here, because the Rust worker has to read the data.
-- **Keep queue names out of user input.** The queue name becomes part of the Redis keys.
+If you restrict permissions, this is what each side needs:
+
+- Database: the Rust app needs `INSERT` on `rust_callbacks` (plus `USAGE` on its id sequence on PostgreSQL).
+- SQS: PHP needs `SendMessage` on the Rust queues, and `ReceiveMessage`, `DeleteMessage` and `ChangeMessageVisibility` on the callback queue. Rust needs those three on its own queues, `SendMessage` on the callback queue, and `GetQueueUrl` if it looks queues up by name.
+- Redis ACL: PHP needs `EVAL`, `HSET` and `RPUSH` on `queues:{<your rust queues>}*`, plus `SELECT` for a database other than 0.
 
 Report security issues as described in [SECURITY.md](SECURITY.md).
 
