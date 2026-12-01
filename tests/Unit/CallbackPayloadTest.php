@@ -1,0 +1,81 @@
+<?php declare(strict_types=1);
+
+use Illuminate\Support\Str;
+use SanderMuller\LaravelRustBridge\Callbacks\CallbackPayload;
+use SanderMuller\LaravelRustBridge\RustCallback;
+
+/**
+ * @return array<array-key, mixed>
+ */
+function canonical(mixed $body): array
+{
+    $payload = json_decode(CallbackPayload::canonical($body), true);
+
+    return is_array($payload) ? $payload : [];
+}
+
+it('keeps only a callback name and data, and drops everything else', function (): void {
+    $payload = canonical(json_encode([
+        'uuid' => 'not-checked',
+        'job' => 'Illuminate\\Queue\\CallQueuedHandler@call',
+        'timeout' => 1,
+        'data' => ['name' => 'export.finished', 'data' => ['export_id' => 7], 'command' => 'O:8:"stdClass":0:{}'],
+    ]));
+
+    expect(Str::isUuid($payload['uuid']))->toBeTrue()
+        ->and(array_diff_key($payload, ['uuid' => true]))->toBe([
+            'job' => RustCallback::class . '@fire',
+            'maxTries' => null,
+            'displayName' => 'rust:export.finished',
+            'data' => ['name' => 'export.finished', 'data' => ['export_id' => 7]],
+        ]);
+});
+
+it('gives every message its own uuid', function (): void {
+    $body = json_encode(['uuid' => 'same', 'data' => ['name' => 'a']]);
+
+    expect(canonical($body)['uuid'])->not->toBe(canonical($body)['uuid']);
+});
+
+it('defaults missing callback data to an empty object', function (): void {
+    expect(canonical(json_encode(['data' => ['name' => 'cache.warmed']]))['data'])
+        ->toBe(['name' => 'cache.warmed', 'data' => []]);
+});
+
+it('limits maxTries to a whole number of at least 1', function (mixed $maxTries, ?int $expected): void {
+    expect(canonical(json_encode(['maxTries' => $maxTries, 'data' => ['name' => 'a']]))['maxTries'])->toBe($expected);
+})->with([
+    'kept' => [3, 3],
+    'zero, which Laravel reads as unlimited' => [0, 1],
+    'negative' => [-5, 1],
+    'a string' => ['3', null],
+    'missing' => [null, null],
+]);
+
+it('turns a malformed message into a failing callback that names the problem', function (mixed $body, string $problem): void {
+    expect(canonical($body))
+        ->toMatchArray(['job' => RustCallback::class . '@fire', 'displayName' => 'rust:invalid-callback'])
+        ->and(canonical($body)['data'])->toBe(['name' => null, 'data' => [], 'problem' => $problem]);
+})->with([
+    'not JSON' => ['O:8:"stdClass":0:{}', CallbackPayload::NOT_AN_OBJECT],
+    'not a string' => [null, CallbackPayload::NOT_AN_OBJECT],
+    'a JSON scalar' => ['"x"', CallbackPayload::NOT_AN_OBJECT],
+    'a JSON list' => ['[1, 2]', CallbackPayload::NOT_AN_OBJECT],
+    'no name' => ['{"data": {"data": {}}}', CallbackPayload::NO_NAME],
+    'a number as name' => ['{"data": {"name": 1}}', CallbackPayload::NO_NAME],
+    'an empty name' => ['{"data": {"name": ""}}', CallbackPayload::INVALID_NAME],
+    'a name with a line break' => ['{"data": {"name": "a\nb"}}', CallbackPayload::INVALID_NAME],
+    'data as a string' => ['{"data": {"name": "a", "data": "x"}}', CallbackPayload::DATA_NOT_AN_OBJECT],
+    'data as a list' => ['{"data": {"name": "a", "data": [1]}}', CallbackPayload::DATA_NOT_AN_OBJECT],
+    'a number JSON can hold but PHP cannot encode' => ['{"data": {"name": "a", "data": {"x": 1e999}}}', CallbackPayload::UNENCODABLE],
+]);
+
+it('rewrites its own output to the same callback', function (string $body): void {
+    $first = canonical($body);
+    $second = canonical(json_encode($first));
+
+    expect(array_diff_key($second, ['uuid' => true]))->toBe(array_diff_key($first, ['uuid' => true]));
+})->with([
+    'valid' => ['{"maxTries": 2, "data": {"name": "a", "data": {"x": 1}}}'],
+    'invalid' => ['{"data": {"name": "a", "data": "x"}}'],
+]);

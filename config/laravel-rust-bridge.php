@@ -32,7 +32,7 @@ return [
     |
     | The Redis connection (config/database.php) the worker reads its queue
     | from. Laravel Rust doesn't prefix its queue keys, so this connection
-    | must set `'options' => ['prefix' => '']`.
+    | must set `'options' => ['prefix' => '']` and have no `prefix` key.
     |
     */
 

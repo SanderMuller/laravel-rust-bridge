@@ -1,0 +1,90 @@
+<?php declare(strict_types=1);
+
+namespace SanderMuller\LaravelRustBridge\Callbacks;
+
+use Illuminate\Support\Str;
+use JsonException;
+use SanderMuller\LaravelRustBridge\RustCallback;
+
+/**
+ * Turns whatever a writer put on a callback queue into the one job that queue runs.
+ *
+ * Laravel's worker trusts a job's payload: it builds the class `job` names, calls its `failed()`,
+ * and `queue:retry` unserializes `data.command`. On a queue another app writes to, that hands the
+ * writer code execution. So the callback queues replace the raw body itself, and the worker, the
+ * failure path, the failed-job log and `queue:retry` only ever see a RustCallback with a name and
+ * a data array.
+ */
+final class CallbackPayload
+{
+    public const string NOT_AN_OBJECT = 'the message is not a JSON object';
+
+    public const string NO_NAME = 'data.name is missing or not a string';
+
+    public const string INVALID_NAME = 'data.name may only hold letters, digits, ".", "_", ":" and "-", up to 255 characters';
+
+    public const string DATA_NOT_AN_OBJECT = 'data.data is not a JSON object';
+
+    public const string UNENCODABLE = 'data.data holds a number PHP cannot encode as JSON';
+
+    private const array PROBLEMS = [self::NOT_AN_OBJECT, self::NO_NAME, self::INVALID_NAME, self::DATA_NOT_AN_OBJECT, self::UNENCODABLE];
+
+    public static function canonical(mixed $body): string
+    {
+        $message = is_string($body) ? json_decode($body, true) : null;
+        $maxTries = is_array($message) ? ($message['maxTries'] ?? null) : null;
+
+        $payload = [
+            'uuid' => (string) Str::uuid(),
+            'job' => RustCallback::class . '@fire',
+            'maxTries' => is_int($maxTries) ? max(1, $maxTries) : null,
+        ];
+
+        try {
+            return self::encode($payload + self::callback($message));
+        } catch (JsonException) {
+            return self::encode($payload + self::invalid(self::UNENCODABLE));
+        }
+    }
+
+    /**
+     * @return array{displayName: string, data: array{name: string|null, data: array<array-key, mixed>, problem?: string}}
+     */
+    private static function callback(mixed $message): array
+    {
+        if (! is_array($message) || array_is_list($message) && $message !== []) {
+            return self::invalid(self::NOT_AN_OBJECT);
+        }
+
+        $callback = is_array($message['data'] ?? null) ? $message['data'] : [];
+        $name = $callback['name'] ?? null;
+        $data = $callback['data'] ?? [];
+        $problem = $callback['problem'] ?? null;
+
+        return match (true) {
+            in_array($problem, self::PROBLEMS, true) => self::invalid($problem),
+            ! is_string($name) => self::invalid(self::NO_NAME),
+            preg_match('/\A[A-Za-z0-9._:-]{1,255}\z/', $name) !== 1 => self::invalid(self::INVALID_NAME),
+            ! is_array($data) || array_is_list($data) && $data !== [] => self::invalid(self::DATA_NOT_AN_OBJECT),
+            default => ['displayName' => "rust:{$name}", 'data' => ['name' => $name, 'data' => $data]],
+        };
+    }
+
+    /**
+     * @return array{displayName: string, data: array{name: null, data: array{}, problem: string}}
+     */
+    private static function invalid(string $problem): array
+    {
+        return ['displayName' => 'rust:invalid-callback', 'data' => ['name' => null, 'data' => [], 'problem' => $problem]];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     *
+     * @throws JsonException
+     */
+    private static function encode(array $payload): string
+    {
+        return json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+}

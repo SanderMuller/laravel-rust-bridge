@@ -6,8 +6,11 @@ use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Queue\Factory as Queue;
 use Illuminate\Contracts\Redis\Factory as Redis;
+use Illuminate\Database\DatabaseManager;
+use Illuminate\Queue\QueueManager;
 use Illuminate\Support\ServiceProvider;
 use Override;
+use SanderMuller\LaravelRustBridge\Callbacks\RustCallbackConnector;
 use SanderMuller\LaravelRustBridge\Exceptions\MisconfiguredBridge;
 use SanderMuller\LaravelRustBridge\Transports\RedisTransport;
 use SanderMuller\LaravelRustBridge\Transports\SqsTransport;
@@ -30,10 +33,18 @@ final class LaravelRustBridgeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->callAfterResolving('queue', function (QueueManager $queue, Application $app): void {
+            $queue->addConnector('rust-callbacks', fn (): RustCallbackConnector => new RustCallbackConnector($app->make(DatabaseManager::class)));
+        });
+
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__ . '/../config/laravel-rust-bridge.php' => config_path('laravel-rust-bridge.php'),
             ], 'laravel-rust-bridge-config');
+
+            $this->publishesMigrations([
+                __DIR__ . '/../database/migrations' => database_path('migrations'),
+            ], 'laravel-rust-bridge-migrations');
         }
     }
 
@@ -42,21 +53,9 @@ final class LaravelRustBridgeServiceProvider extends ServiceProvider
         $config = $app->make(Config::class);
 
         return match ($transport = $config->get('laravel-rust-bridge.transport')) {
-            'redis' => $this->redisTransport($app, $config->string('laravel-rust-bridge.redis.connection')),
+            'redis' => new RedisTransport($app->make(Redis::class), $config->string('laravel-rust-bridge.redis.connection')),
             'sqs' => new SqsTransport($app->make(Queue::class), $config->string('laravel-rust-bridge.sqs.connection')),
             default => throw MisconfiguredBridge::unknownTransport($transport),
         };
-    }
-
-    private function redisTransport(Application $app, string $connection): RedisTransport
-    {
-        $config = $app->make(Config::class);
-        $prefix = $config->get("database.redis.{$connection}.options.prefix", $config->get('database.redis.options.prefix', ''));
-
-        if (is_string($prefix) && $prefix !== '') {
-            throw MisconfiguredBridge::prefixedRedis($connection, $prefix);
-        }
-
-        return new RedisTransport($app->make(Redis::class), $connection);
     }
 }

@@ -3,7 +3,13 @@
 namespace SanderMuller\LaravelRustBridge\Transports;
 
 use Illuminate\Contracts\Redis\Factory as Redis;
+use Illuminate\Redis\Connections\Connection;
 use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Connections\PredisConnection;
+use Predis\ClientInterface;
+use Predis\Command\Processor\KeyPrefixProcessor;
+use RedisCluster;
+use SanderMuller\LaravelRustBridge\Exceptions\MisconfiguredBridge;
 
 /**
  * Writes jobs the way Laravel Rust's redis driver does (`src/queue/redis.rs`): the payload in a
@@ -23,6 +29,7 @@ final readonly class RedisTransport implements Transport
     public function push(string $queue, string $id, string $payload): void
     {
         $connection = $this->redis->connection($this->connection);
+        $this->refusePrefixedKeys($connection);
         $arguments = [...self::keys($queue), $id, $payload];
 
         // phpredis and Predis order EVAL's arguments differently; PhpRedisConnection::eval takes
@@ -42,5 +49,46 @@ final readonly class RedisTransport implements Transport
     public static function keys(string $queue): array
     {
         return ["queues:{{$queue}}", "queues:{{$queue}}:payloads", "queues:{{$queue}}:notify"];
+    }
+
+    /**
+     * Both clients prefix the keys a Lua script is given, which would hide the job from the Rust
+     * worker. The prefix is read from the client, because Laravel takes it from more than one place
+     * in the config.
+     */
+    private function refusePrefixedKeys(Connection $connection): void
+    {
+        $prefix = match (true) {
+            $connection instanceof PhpRedisConnection => $this->phpRedisPrefix($connection),
+            $connection instanceof PredisConnection => $this->predisPrefix($connection),
+            default => throw MisconfiguredBridge::unsupportedRedisClient($this->connection, $connection::class),
+        };
+
+        if (is_string($prefix) && $prefix !== '') {
+            throw MisconfiguredBridge::prefixedRedis($this->connection, $prefix);
+        }
+    }
+
+    private function phpRedisPrefix(PhpRedisConnection $connection): mixed
+    {
+        $client = $connection->client();
+
+        return $client instanceof \Redis || $client instanceof RedisCluster
+            ? $client->getOption(\Redis::OPT_PREFIX)
+            : throw MisconfiguredBridge::unsupportedRedisClient($this->connection, get_debug_type($client));
+    }
+
+    private function predisPrefix(PredisConnection $connection): string
+    {
+        $client = $connection->client();
+        $processor = $client instanceof ClientInterface
+            ? $client->getOptions()->prefix
+            : throw MisconfiguredBridge::unsupportedRedisClient($this->connection, get_debug_type($client));
+
+        return match (true) {
+            $processor === null => '',
+            $processor instanceof KeyPrefixProcessor => $processor->getPrefix(),
+            default => throw MisconfiguredBridge::unsupportedRedisClient($this->connection, get_debug_type($processor)),
+        };
     }
 }

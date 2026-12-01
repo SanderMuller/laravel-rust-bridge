@@ -36,7 +36,19 @@ abstract class TestCase extends Orchestra
             'queue.default' => 'database',
             'queue.failed.driver' => 'database-uuids',
             'queue.failed.database' => 'testing',
+            'queue.connections.rust-callbacks' => [
+                'driver' => 'rust-callbacks',
+                'via' => 'database',
+                'table' => 'rust_callbacks',
+                'queue' => 'default',
+            ],
         ]);
+    }
+
+    #[Override]
+    protected function defineDatabaseMigrations(): void
+    {
+        $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
     }
 
     private function environment(string $key, string $default): string
