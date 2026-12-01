@@ -1,5 +1,10 @@
 # Laravel Rust Bridge
 
+[![Latest Version on Packagist](https://img.shields.io/packagist/v/sandermuller/laravel-rust-bridge.svg?style=flat-square)](https://packagist.org/packages/sandermuller/laravel-rust-bridge)
+[![Tests](https://img.shields.io/github/actions/workflow/status/sandermuller/laravel-rust-bridge/run-tests.yml?branch=main&label=tests&style=flat-square)](https://github.com/sandermuller/laravel-rust-bridge/actions/workflows/run-tests.yml)
+[![Total Downloads](https://img.shields.io/packagist/dt/sandermuller/laravel-rust-bridge.svg?style=flat-square)](https://packagist.org/packages/sandermuller/laravel-rust-bridge)
+[![License](https://img.shields.io/packagist/l/sandermuller/laravel-rust-bridge.svg?style=flat-square)](LICENSE)
+
 Queue jobs from a Laravel PHP app for a [Laravel Rust](https://laravel.com/rust) worker, and handle the jobs that worker sends back.
 
 Laravel Rust's queue workers don't run PHP's jobs. A PHP job holds a `serialize()`d object, and Laravel Rust reads its own JSON payload. This package writes that payload, so a PHP app can hand one piece of work to Rust and keep everything else in PHP.
