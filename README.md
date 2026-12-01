@@ -66,7 +66,7 @@ Laravel Rust reads its queue from unprefixed keys (`queues:{name}`), and Laravel
 ],
 ```
 
-The bridge throws a `MisconfiguredBridge` exception if the connection would prefix keys, because the worker would never see those jobs.
+The bridge asks the Redis client for its prefix before every dispatch, and throws a `MisconfiguredBridge` exception if there is one, because the worker would never see those jobs. Laravel takes the prefix from the connection's `prefix` key, then its `options.prefix`, then the global `database.redis.options.prefix`. Set `options.prefix` to `''` on this connection and don't give it a `prefix` key; the global prefix can stay.
 
 On the Rust side, point `REDIS_URL` and `REDIS_DB` at the same database and set `QUEUE_CONNECTION=redis`.
 
@@ -102,7 +102,7 @@ Not supported yet: delays, chains and batches.
 
 ## Handling jobs from Rust
 
-Rust can't build a PHP job either, but Laravel PHP still runs plain `"Class@method"` jobs. A Rust job pushes one naming this package's `RustCallback`, and the package fires a `RustCallbackReceived` event:
+The Rust app writes a small JSON message to a callback queue, and the package fires a `RustCallbackReceived` event for it:
 
 ```php
 use SanderMuller\LaravelRustBridge\Events\RustCallbackReceived;
@@ -114,29 +114,79 @@ Event::listen(function (RustCallbackReceived $event): void {
 });
 ```
 
-The payload the Rust side pushes onto the PHP queue:
+### The callback connection
+
+Never let the Rust app write to one of your ordinary queues. Laravel's worker trusts what it reads from a queue: it builds the class a message names, and it unserializes the job a message carries, so anything that can write to a queue can run code in your PHP app.
+
+Callbacks get a queue connection of their own instead, with the `rust-callbacks` driver. On this connection every message is rewritten into a `RustCallback` job, holding only a name and a data array, before Laravel reads it. A message can't name another class, and nothing in it is unserialized: not when it runs, not when it fails, and not when `queue:retry` picks it up again.
+
+Add the connection to `config/queue.php`, on the database:
+
+```php
+'rust-callbacks' => [
+    'driver' => 'rust-callbacks',
+    'via' => 'database',
+    'connection' => env('DB_CONNECTION'),
+    'table' => 'rust_callbacks',
+    'queue' => 'default',
+    'retry_after' => 90,
+],
+```
+
+```bash
+php artisan vendor:publish --tag=laravel-rust-bridge-migrations
+php artisan migrate
+```
+
+Or on SQS, with the same options as Laravel's `sqs` driver:
+
+```php
+'rust-callbacks' => [
+    'driver' => 'rust-callbacks',
+    'via' => 'sqs',
+    'key' => env('AWS_ACCESS_KEY_ID'),
+    'secret' => env('AWS_SECRET_ACCESS_KEY'),
+    'prefix' => env('SQS_PREFIX'),
+    'queue' => env('RUST_CALLBACKS_SQS_QUEUE', 'rust-callbacks'),
+    'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
+],
+```
+
+SQS overflow (`overflow.enabled`) is refused on this connection: a message could point the worker at any key in the overflow cache store.
+
+Then run a worker for it, next to your other workers:
+
+```bash
+php artisan queue:work rust-callbacks
+```
+
+### Sending a callback from Rust
+
+The message the Rust app writes:
 
 ```json
 {
-    "uuid": "a UUID",
-    "displayName": "rust:export.finished",
-    "job": "SanderMuller\\LaravelRustBridge\\RustCallback@fire",
     "data": { "name": "export.finished", "data": { "export_id": 42 } },
     "maxTries": 3
 }
 ```
 
-With PHP on the database queue, insert it into PHP's `jobs` table. Laravel PHP stores Unix-second timestamps there:
+The package reads only these fields:
+
+- `data.name`: letters, digits, `.`, `_`, `:` and `-`, up to 255 characters.
+- `data.data`: a JSON object. Leave it out to send an empty one.
+- `maxTries`: a whole number. 0 or less becomes 1, because Laravel reads 0 as "retry forever". Leave it out to use the worker's `--tries`.
+
+Every other field is ignored, and each message gets a new UUID. A message that breaks these rules fails and lands in PHP's failed jobs. The exception names the problem, never the message's values.
+
+On the database, insert it into `rust_callbacks`. Laravel PHP stores Unix-second timestamps there:
 
 ```rust
-use laravel::{db, str};
+use laravel::db;
 
 async fn export_finished(export_id: i64) -> laravel::Result<()> {
     let php = db::connection("php")?;
     let payload = serde_json::json!({
-        "uuid": str::uuid().to_string(),
-        "displayName": "rust:export.finished",
-        "job": "SanderMuller\\LaravelRustBridge\\RustCallback@fire",
         "data": { "name": "export.finished", "data": { "export_id": export_id } },
         "maxTries": 3,
     })
@@ -145,7 +195,7 @@ async fn export_finished(export_id: i64) -> laravel::Result<()> {
 
     db::query!(
         php,
-        "INSERT INTO jobs (queue, payload, attempts, reserved_at, available_at, created_at) VALUES ('default', {payload}, 0, NULL, {now}, {now})"
+        "INSERT INTO rust_callbacks (queue, payload, attempts, reserved_at, available_at, created_at) VALUES ('default', {payload}, 0, NULL, {now}, {now})"
     )
     .insert()
     .await?;
@@ -154,7 +204,21 @@ async fn export_finished(export_id: i64) -> laravel::Result<()> {
 }
 ```
 
-With PHP on SQS, send the same JSON as the message body of a PHP queue. A callback without a `name` fails, and lands in PHP's failed jobs.
+On SQS, send the same JSON as the message body to the callback queue.
+
+## Security
+
+- **Authorize in PHP, before you dispatch.** A Rust job doesn't know which user asked for it. Pass ids you have already checked, never raw request input.
+- **Treat callback data as input.** Validate `RustCallbackReceived::$data` before you act on it.
+- **Send ids, not secrets.** Payloads sit unencrypted in Redis or SQS, and a failed callback's data stays in `failed_jobs`.
+
+If you restrict permissions, this is what each side needs:
+
+- Database: the Rust app needs `INSERT` on `rust_callbacks` (plus `USAGE` on its id sequence on PostgreSQL).
+- SQS: PHP needs `SendMessage` on the Rust queues, and `ReceiveMessage`, `DeleteMessage` and `ChangeMessageVisibility` on the callback queue. Rust needs those three on its own queues, `SendMessage` on the callback queue, and `GetQueueUrl` if it looks queues up by name.
+- Redis ACL: PHP needs `EVAL`, `HSET` and `RPUSH` on `queues:{<your rust queues>}*`, plus `SELECT` for a database other than 0.
+
+Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## Testing
 

@@ -7,16 +7,9 @@ use InvalidArgumentException;
 use SanderMuller\LaravelRustBridge\Events\RustCallbackReceived;
 
 /**
- * Runs the jobs a Laravel Rust app pushes onto a PHP queue.
- *
- * Rust can't build PHP's serialized command, so it pushes Laravel's plain "Class@method" job:
- *
- *     {"uuid": "..", "displayName": "rust:export.finished",
- *      "job": "SanderMuller\\LaravelRustBridge\\RustCallback@fire",
- *      "data": {"name": "export.finished", "data": {"export_id": 1}}}
- *
- * Each job fires a RustCallbackReceived event. Laravel doesn't delete a plain job after it runs,
- * so fire() does.
+ * The only job a `rust-callbacks` connection runs: each message there is rewritten into this job
+ * (see CallbackPayload), which fires a RustCallbackReceived event. Laravel doesn't delete a plain
+ * "Class@method" job after it runs, so fire() does.
  */
 final class RustCallback
 {
@@ -27,9 +20,15 @@ final class RustCallback
     {
         $name = $data['name'] ?? null;
         $payload = $data['data'] ?? [];
+        $problem = $data['problem'] ?? null;
+
+        // Never put the message's values in the exception: it lands in failed_jobs and the logs.
+        if (is_string($problem)) {
+            throw new InvalidArgumentException("Invalid Rust callback: {$problem}.");
+        }
 
         if (! is_string($name) || $name === '' || ! is_array($payload)) {
-            throw new InvalidArgumentException('A Rust callback needs a "name" string and a "data" object, got: ' . json_encode($data));
+            throw new InvalidArgumentException('A Rust callback needs a "name" string and a "data" object.');
         }
 
         /** @var array<string, mixed> $payload */

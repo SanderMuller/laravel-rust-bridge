@@ -1,5 +1,7 @@
 <?php declare(strict_types=1);
 
+use Illuminate\Contracts\Redis\Factory;
+use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Redis;
 use SanderMuller\LaravelRustBridge\Exceptions\MisconfiguredBridge;
@@ -33,7 +35,13 @@ function storedPayload(string $hash, string $id): string
 }
 
 beforeEach(function (): void {
-    Redis::connection('rust')->command('del', RedisTransport::keys('rust-bridge-test'));
+    // Prefixed leftovers too, so a refused dispatch can be shown to write nothing.
+    $redis = Redis::connection('rust');
+    $keys = $redis->command('keys', ['*rust-bridge-test*']);
+
+    if (is_array($keys) && $keys !== []) {
+        $redis->command('del', $keys);
+    }
 });
 
 it('writes the job where the Laravel Rust redis driver reads it', function (string $client): void {
@@ -75,20 +83,39 @@ it('uses the configured default queue', function (): void {
     expect(Redis::connection('rust')->command('lrange', [RedisTransport::keys('rust-bridge-test')[0], 0, -1]))->toBe([$id]);
 });
 
-it('refuses a Redis connection that prefixes keys', function (): void {
-    config(['database.redis.rust.options.prefix' => 'laravel-database-']);
+it('refuses a Redis connection that prefixes keys', function (string $client, array $config): void {
+    /** @var array<string, mixed> $config */
+    config($config);
+    useRedisClient($client);
 
     RustBridge::dispatch('noop', [], 'rust-bridge-test');
-})->throws(MisconfiguredBridge::class, 'prefixes keys with [laravel-database-]');
+})->throws(MisconfiguredBridge::class, 'prefixes keys with [pfx:]')->with(['phpredis', 'predis'])->with([
+    'in the connection options' => [['database.redis.rust.options.prefix' => 'pfx:']],
+    'on the connection itself' => [['database.redis.rust.prefix' => 'pfx:']],
+    'in the global options' => [['database.redis.rust.options' => [], 'database.redis.options.prefix' => 'pfx:']],
+]);
 
-it('refuses the global Redis prefix when the connection sets none', function (): void {
-    config([
-        'database.redis.rust.options' => [],
-        'database.redis.options.prefix' => 'app-',
-    ]);
+it('writes nothing when it refuses a prefixed connection', function (): void {
+    config(['database.redis.rust.prefix' => 'pfx:']);
+    useRedisClient('phpredis');
 
-    RustBridge::dispatch('noop', [], 'rust-bridge-test');
-})->throws(MisconfiguredBridge::class, 'prefixes keys with [app-]');
+    expect(fn () => RustBridge::dispatch('noop', [], 'rust-bridge-test'))
+        ->toThrow(MisconfiguredBridge::class);
+
+    config(['database.redis.rust.prefix' => null]);
+    useRedisClient('phpredis');
+    expect(Redis::connection('rust')->command('keys', ['*rust-bridge-test*']))->toBe([]);
+});
+
+it('refuses a Redis client it cannot read the prefix of', function (): void {
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldNotReceive('command');
+
+    $redis = Mockery::mock(Factory::class);
+    $redis->allows('connection')->with('rust')->andReturn($connection);
+
+    new RedisTransport($redis, 'rust')->push('rust-bridge-test', 'id', '{}');
+})->throws(MisconfiguredBridge::class, 'The bridge supports phpredis and Predis connections.');
 
 it('rejects an unknown transport', function (): void {
     config(['laravel-rust-bridge.transport' => 'kafka']);

@@ -25,6 +25,7 @@
         "illuminate/support": "^12.0||^13.0"
     },
     "require-dev": {
+        "aws/aws-sdk-php": "^3.411",
         "driftingly/rector-laravel": "^2.7.3",
         "larastan/larastan": "^3.10",
         "laravel/boost": "^2.0||^3.0",
@@ -118,5 +119,10 @@
         }
     },
     "minimum-stability": "stable",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "suggest": {
+        "ext-redis": "For the Redis transport (or predis/predis)",
+        "predis/predis": "For the Redis transport (or ext-redis)",
+        "aws/aws-sdk-php": "For the SQS transport and the SQS callback connection"
+    }
 }

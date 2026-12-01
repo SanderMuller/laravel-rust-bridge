@@ -13,11 +13,31 @@ final class MisconfiguredBridge extends InvalidArgumentException
 
     public static function prefixedRedis(string $connection, string $prefix): self
     {
-        return new self("Redis connection [{$connection}] prefixes keys with [{$prefix}], but Laravel Rust reads unprefixed queue keys. Set 'options' => ['prefix' => ''] on it.");
+        return new self("Redis connection [{$connection}] prefixes keys with [{$prefix}], but Laravel Rust reads unprefixed queue keys. Set 'options.prefix' to '' on this connection, and don't give it a 'prefix' key.");
+    }
+
+    public static function unsupportedRedisClient(string $connection, string $class): self
+    {
+        return new self("Redis connection [{$connection}] is a [{$class}]. The bridge supports phpredis and Predis connections.");
     }
 
     public static function notSqs(string $connection): self
     {
         return new self("Queue connection [{$connection}] isn't an SQS connection.");
+    }
+
+    public static function callbackOption(string $key, string $expected, mixed $value): self
+    {
+        return new self("The rust-callbacks option [{$key}] must be {$expected}, got [" . get_debug_type($value) . '].');
+    }
+
+    public static function callbackOverflow(): self
+    {
+        return new self("A rust-callbacks connection can't use SQS overflow: a message could point the worker at any key in the overflow cache store.");
+    }
+
+    public static function unknownCallbackDriver(mixed $via): self
+    {
+        return new self(sprintf('A rust-callbacks queue connection needs "via" set to "database" or "sqs", got %s.', json_encode($via, JSON_THROW_ON_ERROR)));
     }
 }
