@@ -22,6 +22,11 @@ final readonly class SqsTransport implements Transport
             throw MisconfiguredBridge::notSqs($this->connection);
         }
 
+        // A PHP worker on this connection reads its default queue, and fails and deletes any Rust job it finds there.
+        if ($connection->getQueue($queue) === $connection->getQueue(null)) {
+            throw MisconfiguredBridge::sharedSqsQueue($this->connection, $queue);
+        }
+
         $connection->pushRaw($payload, $queue);
     }
 }

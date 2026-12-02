@@ -19,7 +19,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | The queue jobs go to when dispatch() names none. With SQS, a queue name
-    | resolves against the SQS connection's prefix and suffix, like PHP jobs.
+    | resolves against the SQS connection's prefix and suffix, like PHP jobs,
+    | and must not be that connection's own default queue: PHP workers read it.
     |
     */
 

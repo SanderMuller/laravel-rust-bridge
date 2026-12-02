@@ -129,3 +129,23 @@ it('logs every failed callback, also when messages share or lack a uuid', functi
         ->and(DB::table('failed_jobs')->distinct()->count('uuid'))->toBe(4)
         ->and(DB::table('rust_callbacks')->count())->toBe(0);
 });
+
+it('fails an invalid callback once, whatever maxTries it asks for', function (): void {
+    Queue::connection('rust-callbacks')->pushRaw('{"data":{"name":"bad name"},"maxTries":9223372036854775807}');
+
+    Artisan::call('queue:work', ['connection' => 'rust-callbacks', '--max-jobs' => 5, '--stop-when-empty' => true]);
+
+    expect(DB::table('failed_jobs')->count())->toBe(1)
+        ->and(DB::table('rust_callbacks')->count())->toBe(0);
+});
+
+it('fails a callback larger than 1 MiB without decoding it, and runs the next one', function (): void {
+    Queue::connection('rust-callbacks')->pushRaw('[' . str_repeat('1,', CallbackPayload::MAX_BYTES / 2) . '1]');
+    pushToCallbacks(['data' => ['name' => 'export.finished']]);
+
+    workCallbacks();
+
+    expect(failedColumn('exception'))->toContain('Invalid Rust callback: ' . CallbackPayload::TOO_LARGE . '.')
+        ->and(DB::table('rust_callbacks')->count())->toBe(0);
+    Event::assertDispatched(RustCallbackReceived::class, fn (RustCallbackReceived $event): bool => $event->name === 'export.finished');
+});

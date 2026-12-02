@@ -42,12 +42,15 @@ it('defaults missing callback data to an empty object', function (): void {
         ->toBe(['name' => 'cache.warmed', 'data' => []]);
 });
 
-it('limits maxTries to a whole number of at least 1', function (mixed $maxTries, ?int $expected): void {
+it('limits maxTries to a whole number from 1 to the ceiling', function (mixed $maxTries, ?int $expected): void {
     expect(canonical(json_encode(['maxTries' => $maxTries, 'data' => ['name' => 'a']]))['maxTries'])->toBe($expected);
 })->with([
     'kept' => [3, 3],
     'zero, which Laravel reads as unlimited' => [0, 1],
     'negative' => [-5, 1],
+    'the ceiling' => [CallbackPayload::MAX_TRIES, CallbackPayload::MAX_TRIES],
+    'above the ceiling' => [CallbackPayload::MAX_TRIES + 1, CallbackPayload::MAX_TRIES],
+    'the largest integer' => [PHP_INT_MAX, CallbackPayload::MAX_TRIES],
     'a string' => ['3', null],
     'missing' => [null, null],
 ]);
@@ -70,6 +73,29 @@ it('turns a malformed message into a failing callback that names the problem', f
     'a number JSON can hold but PHP cannot encode' => ['{"data": {"name": "a", "data": {"x": 1e999}}}', CallbackPayload::UNENCODABLE],
 ]);
 
+it('tries an invalid message once, whatever maxTries it asks for', function (): void {
+    expect(canonical('{"maxTries": 5, "data": {"name": "bad name"}}'))
+        ->toMatchArray(['maxTries' => 1, 'displayName' => 'rust:invalid-callback']);
+});
+
+it('refuses a message larger than 1 MiB', function (string $body): void {
+    expect(canonical($body))
+        ->toMatchArray(['maxTries' => 1, 'displayName' => 'rust:invalid-callback'])
+        ->and(canonical($body)['data'])->toBe(['name' => null, 'data' => [], 'problem' => CallbackPayload::TOO_LARGE]);
+})->with([
+    'the message' => [nearLimit(1)],
+    'the rewritten message, which a release or retry rewrites again' => [nearLimit(-100)],
+]);
+
+it('keeps a message whose rewritten form fits in 1 MiB', function (): void {
+    expect(canonical(nearLimit(-400))['displayName'])->toBe('rust:a');
+});
+
+it('tries an unencodable message once, whatever maxTries it asks for', function (): void {
+    expect(canonical('{"maxTries": 5, "data": {"name": "a", "data": {"x": 1e999}}}'))
+        ->toMatchArray(['maxTries' => 1, 'displayName' => 'rust:invalid-callback']);
+});
+
 it('rewrites its own output to the same callback', function (string $body): void {
     $first = canonical($body);
     $second = canonical(json_encode($first));
@@ -78,4 +104,16 @@ it('rewrites its own output to the same callback', function (string $body): void
 })->with([
     'valid' => ['{"maxTries": 2, "data": {"name": "a", "data": {"x": 1}}}'],
     'invalid' => ['{"data": {"name": "a", "data": "x"}}'],
+    'too large' => [str_repeat(' ', CallbackPayload::MAX_BYTES + 1)],
+    'close to the limit' => [nearLimit(-400)],
 ]);
+
+/**
+ * A valid callback message whose length is the size limit plus $offset bytes.
+ */
+function nearLimit(int $offset): string
+{
+    $envelope = '{"data":{"name":"a","data":{"x":""}}}';
+
+    return substr_replace($envelope, str_repeat('x', CallbackPayload::MAX_BYTES + $offset - strlen($envelope)), -4, 0);
+}

@@ -27,24 +27,52 @@ final class CallbackPayload
 
     public const string UNENCODABLE = 'data.data holds a number PHP cannot encode as JSON';
 
-    private const array PROBLEMS = [self::NOT_AN_OBJECT, self::NO_NAME, self::INVALID_NAME, self::DATA_NOT_AN_OBJECT, self::UNENCODABLE];
+    public const string TOO_LARGE = 'the message is larger than 1 MiB';
+
+    /**
+     * The largest message the worker decodes, the SQS message limit. Decoding takes far more memory
+     * than the message itself, and the database driver decodes before it reserves the row, so a
+     * message that exhausts the worker's memory would stay first in line and stop every worker.
+     */
+    public const int MAX_BYTES = 1_048_576;
+
+    /**
+     * The most tries a message can ask for. Its maxTries overrides the worker's --tries, so without
+     * a ceiling one message could make a failing callback run again without end.
+     */
+    public const int MAX_TRIES = 10;
+
+    private const array PROBLEMS = [self::NOT_AN_OBJECT, self::NO_NAME, self::INVALID_NAME, self::DATA_NOT_AN_OBJECT, self::UNENCODABLE, self::TOO_LARGE];
 
     public static function canonical(mixed $body): string
     {
+        if (is_string($body) && strlen($body) > self::MAX_BYTES) {
+            return self::encode(self::base(1) + self::invalid(self::TOO_LARGE));
+        }
+
         $message = is_string($body) ? json_decode($body, true) : null;
         $maxTries = is_array($message) ? ($message['maxTries'] ?? null) : null;
-
-        $payload = [
-            'uuid' => (string) Str::uuid(),
-            'job' => RustCallback::class . '@fire',
-            'maxTries' => is_int($maxTries) ? max(1, $maxTries) : null,
-        ];
+        $maxTries = is_int($maxTries) ? min(max(1, $maxTries), self::MAX_TRIES) : null;
 
         try {
-            return self::encode($payload + self::callback($message));
+            $callback = self::callback($message);
+
+            // Running an invalid message again can't make it valid.
+            $payload = self::encode(self::base(isset($callback['data']['problem']) ? 1 : $maxTries) + $callback);
         } catch (JsonException) {
-            return self::encode($payload + self::invalid(self::UNENCODABLE));
+            return self::encode(self::base(1) + self::invalid(self::UNENCODABLE));
         }
+
+        // A release or queue:retry rewrites this output again, so it has to pass the same limit.
+        return strlen($payload) > self::MAX_BYTES ? self::encode(self::base(1) + self::invalid(self::TOO_LARGE)) : $payload;
+    }
+
+    /**
+     * @return array{uuid: string, job: string, maxTries: int|null}
+     */
+    private static function base(?int $maxTries): array
+    {
+        return ['uuid' => (string) Str::uuid(), 'job' => RustCallback::class . '@fire', 'maxTries' => $maxTries];
     }
 
     /**
