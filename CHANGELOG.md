@@ -5,6 +5,29 @@ All notable changes to `sandermuller/laravel-rust-bridge` will be documented in 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.2.0 - 2026-12-02
+
+<!-- verified-sha: 21007779a2e66fe1ded3e6f223cf4e9a90457553 -->
+### Breaking
+
+- The SQS transport now throws `MisconfiguredBridge` when a job goes to the SQS connection's default queue, which PHP workers read. With a stock config both are `default`, so set a separate Rust queue:
+  ```dotenv
+  RUST_BRIDGE_QUEUE=rust   # in the PHP app
+  SQS_QUEUE=rust           # in the Laravel Rust app
+  
+  ```
+
+### Changed
+
+- Callback messages can ask for at most 10 tries; a higher `maxTries` is capped at 10.
+- Invalid callbacks now fail on their first try, whatever `maxTries` they ask for.
+
+### Fixed
+
+- Fixed a callback larger than 1 MiB crashing database queue workers and blocking every later callback; it now fails as too large.
+
+**Full changelog:** https://github.com/SanderMuller/laravel-rust-bridge/compare/v0.1.0...v0.2.0
+
 ## v0.1.0 - 2026-12-02
 
 ### Added
