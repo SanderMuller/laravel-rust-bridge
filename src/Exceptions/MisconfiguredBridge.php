@@ -28,7 +28,7 @@ final class MisconfiguredBridge extends InvalidArgumentException
 
     public static function sharedSqsQueue(string $connection, string $queue): self
     {
-        return new self("The Rust queue [{$queue}] is the default queue of SQS connection [{$connection}], which PHP workers read. Give the Rust worker its own queue: set RUST_BRIDGE_QUEUE, and point the Rust app's SQS_QUEUE at the same name.");
+        return new self("The Rust queue [{$queue}] is the default queue of SQS connection [{$connection}], which PHP workers read. Give the Rust worker its own queue: set RUST_BRIDGE_QUEUE or pass another queue to dispatch(), and point the Rust app's SQS_QUEUE at the same name.");
     }
 
     public static function callbackOption(string $key, string $expected, mixed $value): self

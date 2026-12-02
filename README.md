@@ -74,7 +74,7 @@ On the Rust side, point `REDIS_URL` and `REDIS_DB` at the same database and set 
 
 Set `RUST_BRIDGE_TRANSPORT=sqs`. The bridge sends through your PHP app's `sqs` queue connection, so queue names resolve against its `prefix` and `suffix` like any other job.
 
-Give the Rust worker its own queue. Laravel PHP, Laravel Rust and the bridge all default to the queue `default`, and each worker fails any job of the other side's that it receives. The bridge throws a `MisconfiguredBridge` exception when a job would go to the connection's default queue, which PHP workers read. Set `RUST_BRIDGE_QUEUE` to the Rust queue, for example `rust`, and set `SQS_QUEUE` in the Rust app to the same name. This also applies to an SQS connection that only the bridge uses: give its `queue` option a name other than the Rust queue.
+Give the Rust worker its own queue. Laravel PHP, Laravel Rust and the bridge all default to the queue `default`, and each worker fails any job of the other side's that it receives. The bridge throws a `MisconfiguredBridge` exception when a job would go to the connection's default queue, which PHP workers read. Set `RUST_BRIDGE_QUEUE` to the Rust queue, for example `rust`, and set `SQS_QUEUE` in the Rust app to the same name. An SQS connection that only the bridge uses needs a `queue` option other than the Rust queue too. The bridge checks only the connection it sends through. If PHP workers read another SQS connection, make sure that connection's queue is not the Rust queue either.
 
 Laravel's SQS overflow (`overflow.enabled` on the connection) rewrites large payloads into a cache pointer that Laravel Rust can't read. Keep job data small: send ids, not records.
 
@@ -179,7 +179,7 @@ The package reads only these fields:
 - `data.data`: a JSON object. Leave it out to send an empty one.
 - `maxTries`: a whole number from 1 to 10. 0 or less becomes 1, because Laravel reads 0 as "retry forever", and more than 10 becomes 10. Leave it out to use the worker's `--tries`.
 
-Every other field is ignored, and each message gets a new UUID. A message larger than 1 MiB fails without being decoded. A message that breaks these rules fails on its first try and lands in PHP's failed jobs. The exception names the problem, never the message's values.
+Every other field is ignored, and each message gets a new UUID. A message larger than 1 MiB fails without being decoded, and so does a message that grows past 1 MiB when the package rewrites it. A message that breaks these rules fails on its first try and lands in PHP's failed jobs. The exception names the problem, never the message's values.
 
 On the database, insert it into `rust_callbacks`. Laravel PHP stores Unix-second timestamps there:
 

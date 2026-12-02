@@ -57,7 +57,7 @@ it('limits maxTries to a whole number from 1 to the ceiling', function (mixed $m
 
 it('turns a malformed message into a failing callback that names the problem', function (mixed $body, string $problem): void {
     expect(canonical($body))
-        ->toMatchArray(['job' => RustCallback::class . '@fire', 'displayName' => 'rust:invalid-callback'])
+        ->toMatchArray(['job' => RustCallback::class . '@fire', 'maxTries' => 1, 'displayName' => 'rust:invalid-callback'])
         ->and(canonical($body)['data'])->toBe(['name' => null, 'data' => [], 'problem' => $problem]);
 })->with([
     'not JSON' => ['O:8:"stdClass":0:{}', CallbackPayload::NOT_AN_OBJECT],
@@ -83,13 +83,17 @@ it('refuses a message larger than 1 MiB', function (string $body): void {
         ->toMatchArray(['maxTries' => 1, 'displayName' => 'rust:invalid-callback'])
         ->and(canonical($body)['data'])->toBe(['name' => null, 'data' => [], 'problem' => CallbackPayload::TOO_LARGE]);
 })->with([
-    'the message' => [nearLimit(1)],
-    'the rewritten message, which a release or retry rewrites again' => [nearLimit(-100)],
+    'one byte over, before it is decoded' => [str_repeat(' ', CallbackPayload::MAX_BYTES + 1)],
+    'a valid message one byte over' => [paddedMessage(CallbackPayload::MAX_BYTES + 1)],
+    'a rewritten form one byte over' => [validMessageOfLength(CallbackPayload::MAX_BYTES - rewriteOverhead() + 1)],
 ]);
 
-it('keeps a message whose rewritten form fits in 1 MiB', function (): void {
-    expect(canonical(nearLimit(-400))['displayName'])->toBe('rust:a');
-});
+it('keeps a message of exactly 1 MiB, before and after the rewrite', function (string $body): void {
+    expect(canonical($body)['displayName'])->toBe('rust:a');
+})->with([
+    'the message' => [paddedMessage(CallbackPayload::MAX_BYTES)],
+    'the rewritten form' => [validMessageOfLength(CallbackPayload::MAX_BYTES - rewriteOverhead())],
+]);
 
 it('tries an unencodable message once, whatever maxTries it asks for', function (): void {
     expect(canonical('{"maxTries": 5, "data": {"name": "a", "data": {"x": 1e999}}}'))
@@ -105,15 +109,30 @@ it('rewrites its own output to the same callback', function (string $body): void
     'valid' => ['{"maxTries": 2, "data": {"name": "a", "data": {"x": 1}}}'],
     'invalid' => ['{"data": {"name": "a", "data": "x"}}'],
     'too large' => [str_repeat(' ', CallbackPayload::MAX_BYTES + 1)],
-    'close to the limit' => [nearLimit(-400)],
+    'close to the limit' => [validMessageOfLength(CallbackPayload::MAX_BYTES - 400)],
 ]);
 
-/**
- * A valid callback message whose length is the size limit plus $offset bytes.
- */
-function nearLimit(int $offset): string
+function validMessageOfLength(int $bytes): string
 {
     $envelope = '{"data":{"name":"a","data":{"x":""}}}';
 
-    return substr_replace($envelope, str_repeat('x', CallbackPayload::MAX_BYTES + $offset - strlen($envelope)), -4, 0);
+    return substr_replace($envelope, str_repeat('x', $bytes - strlen($envelope)), -4, 0);
+}
+
+/**
+ * A valid callback message of $bytes bytes, padded with a field the rewrite drops.
+ */
+function paddedMessage(int $bytes): string
+{
+    $envelope = '{"data":{"name":"a"},"padding":""}';
+
+    return substr_replace($envelope, str_repeat('x', $bytes - strlen($envelope)), -2, 0);
+}
+
+/**
+ * How many bytes the rewrite adds to a validMessageOfLength() message.
+ */
+function rewriteOverhead(): int
+{
+    return strlen(CallbackPayload::canonical(validMessageOfLength(1000))) - 1000;
 }

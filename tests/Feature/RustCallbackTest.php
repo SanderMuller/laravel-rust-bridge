@@ -139,7 +139,7 @@ it('fails an invalid callback once, whatever maxTries it asks for', function ():
         ->and(DB::table('rust_callbacks')->count())->toBe(0);
 });
 
-it('fails a callback larger than 1 MiB without decoding it, and runs the next one', function (): void {
+it('fails a callback larger than 1 MiB as too large, and runs the next one', function (): void {
     Queue::connection('rust-callbacks')->pushRaw('[' . str_repeat('1,', CallbackPayload::MAX_BYTES / 2) . '1]');
     pushToCallbacks(['data' => ['name' => 'export.finished']]);
 

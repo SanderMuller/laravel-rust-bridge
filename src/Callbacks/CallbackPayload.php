@@ -47,7 +47,7 @@ final class CallbackPayload
     public static function canonical(mixed $body): string
     {
         if (is_string($body) && strlen($body) > self::MAX_BYTES) {
-            return self::encode(self::base(1) + self::invalid(self::TOO_LARGE));
+            return self::invalidPayload(self::TOO_LARGE);
         }
 
         $message = is_string($body) ? json_decode($body, true) : null;
@@ -56,15 +56,19 @@ final class CallbackPayload
 
         try {
             $callback = self::callback($message);
-
-            // Running an invalid message again can't make it valid.
-            $payload = self::encode(self::base(isset($callback['data']['problem']) ? 1 : $maxTries) + $callback);
+            $invalid = isset($callback['data']['problem']);
+            $payload = self::encode(self::base($invalid ? 1 : $maxTries) + $callback);
         } catch (JsonException) {
-            return self::encode(self::base(1) + self::invalid(self::UNENCODABLE));
+            return self::invalidPayload(self::UNENCODABLE);
         }
 
         // A release or queue:retry rewrites this output again, so it has to pass the same limit.
-        return strlen($payload) > self::MAX_BYTES ? self::encode(self::base(1) + self::invalid(self::TOO_LARGE)) : $payload;
+        return strlen($payload) > self::MAX_BYTES ? self::invalidPayload(self::TOO_LARGE) : $payload;
+    }
+
+    private static function invalidPayload(string $problem): string
+    {
+        return self::encode(self::base(1) + self::invalid($problem));
     }
 
     /**

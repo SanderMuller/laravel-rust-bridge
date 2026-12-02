@@ -9,7 +9,7 @@ use SanderMuller\LaravelRustBridge\Exceptions\MisconfiguredBridge;
 use SanderMuller\LaravelRustBridge\Transports\SqsTransport;
 
 it('sends the payload as the raw message body', function (): void {
-    $sqs = sqsQueue();
+    $sqs = partialSqsQueue();
     $sqs->expects('pushRaw')->with('{"version":1}', 'rust-exports');
 
     $queue = Mockery::mock(Factory::class);
@@ -18,8 +18,8 @@ it('sends the payload as the raw message body', function (): void {
     new SqsTransport($queue, 'sqs')->push('rust-exports', 'id', '{"version":1}');
 });
 
-it("refuses the connection's default queue, which PHP workers read", function (string $default, string $queue): void {
-    $sqs = sqsQueue($default);
+it("refuses the connection's default queue, which PHP workers read", function (string $default, string $suffix, string $queue): void {
+    $sqs = partialSqsQueue($default, $suffix);
     $sqs->expects('pushRaw')->never();
 
     $connections = Mockery::mock(Factory::class);
@@ -28,9 +28,22 @@ it("refuses the connection's default queue, which PHP workers read", function (s
     expect(fn () => new SqsTransport($connections, 'sqs')->push($queue, 'id', '{}'))
         ->toThrow(MisconfiguredBridge::class, "The Rust queue [{$queue}] is the default queue of SQS connection [sqs]");
 })->with([
-    'both left at default' => ['default', 'default'],
-    'the default queue named by its URL' => ['default', 'https://sqs.us-east-1.amazonaws.com/123456789012/default'],
+    'both left at default' => ['default', '', 'default'],
+    'the default queue named by its URL' => ['default', '', 'https://sqs.us-east-1.amazonaws.com/123456789012/default'],
+    'a default queue with another name' => ['php-jobs', '', 'php-jobs'],
+    'a default queue given as a URL' => ['https://sqs.us-east-1.amazonaws.com/123456789012/default', '', 'default'],
+    'a connection with a suffix' => ['default', '-production', 'default'],
 ]);
+
+it('sends to the queue named default when the connection reads another one', function (): void {
+    $sqs = partialSqsQueue('php-jobs');
+    $sqs->expects('pushRaw')->with('{}', 'default');
+
+    $connections = Mockery::mock(Factory::class);
+    $connections->expects('connection')->with('sqs')->andReturn($sqs);
+
+    new SqsTransport($connections, 'sqs')->push('default', 'id', '{}');
+});
 
 it("refuses a queue connection that isn't SQS", function (): void {
     $queue = Mockery::mock(Factory::class);
@@ -39,12 +52,9 @@ it("refuses a queue connection that isn't SQS", function (): void {
     new SqsTransport($queue, 'database')->push('rust-exports', 'id', '{}');
 })->throws(MisconfiguredBridge::class, "[database] isn't an SQS connection");
 
-/**
- * A real SqsQueue's queue URL resolution, with the sending mocked.
- */
-function sqsQueue(string $default = 'default'): SqsQueue&MockInterface
+function partialSqsQueue(string $default = 'default', string $suffix = ''): SqsQueue&MockInterface
 {
-    $sqs = Mockery::mock(SqsQueue::class, [Mockery::mock(SqsClient::class), $default, 'https://sqs.us-east-1.amazonaws.com/123456789012'])->makePartial();
+    $sqs = Mockery::mock(SqsQueue::class, [Mockery::mock(SqsClient::class), $default, 'https://sqs.us-east-1.amazonaws.com/123456789012', $suffix])->makePartial();
     assert($sqs instanceof SqsQueue);
 
     return $sqs;
