@@ -45,7 +45,7 @@ return BoostConfig::configure()
         'sandermuller/package-boost-laravel',
         'sandermuller/package-boost-php',
     ])
-    ->withTags(['voice', 'php', 'github'])
+    ->withTags(['voice', 'php', 'github', 'release-automation'])
     ->withRemoteSkills([
         RemoteSkillSource::githubPath('cloudflare/security-audit-skill', 'c1c8a8c1471069fb0e188eeaff69b8e8db6564a8', [
             'security-audit' => 'skills/security-audit',
