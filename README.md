@@ -11,6 +11,8 @@ Laravel Rust's queue workers don't run PHP's jobs. A PHP job holds a `serialize(
 
 To run the work on a [Laravel Go](https://laravel.com/go) worker instead, use [laravel-go-bridge](https://github.com/SanderMuller/laravel-go-bridge). It has the same API and the same callback flow.
 
+Why not send plain JSON with `pushRaw()` to a worker you write yourself? A simple worker that pops jobs off a Redis list with `BLPOP` loses a job when it crashes mid-run, has no retries and no failed jobs, and can read only one job type per queue. The bridge writes Laravel Rust's own payload, so the Laravel Rust worker reserves each job, retries it, records it when it fails, and finds the job type by name. The package also handles the callbacks back to PHP.
+
 ```php
 use SanderMuller\LaravelRustBridge\Facades\RustBridge;
 
