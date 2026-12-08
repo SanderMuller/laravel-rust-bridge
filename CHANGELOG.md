@@ -14,7 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ```dotenv
   RUST_BRIDGE_QUEUE=rust   # in the PHP app
   SQS_QUEUE=rust           # in the Laravel Rust app
-  
   ```
 
 ### Changed
